@@ -237,6 +237,71 @@ class TestTUILayout(unittest.TestCase):
         tui._show_config_ignored_paths_modal(screen_ip)
         self.assertIn("GESTIÓN DE IGNORED PATHS", screen_ip.text)
 
+    def test_stream_scrolling_and_pane_focus(self):
+        tui = self._tui()
+        screen = FakeScreen(30, 100)
+
+        # Populate with 30 events
+        for i in range(30):
+            tui.add_attack_event(AttackEvent(
+                ip=f"192.0.2.{i}", method="GET", url=f"/probe_{i}",
+                status_code=404, category="exploit", matched_rule="test",
+            ))
+
+        self.assertEqual(tui.stream_scroll_offset, 0)
+        self.assertEqual(tui.focused_pane, "bans")
+
+        # Toggle focus to stream using 's'
+        tui._handle_key(screen, ord("s"))
+        self.assertEqual(tui.focused_pane, "stream")
+
+        # Scroll down in stream
+        tui._handle_key(screen, curses.KEY_DOWN)
+        self.assertEqual(tui.stream_scroll_offset, 1)
+
+        # Page down in stream
+        tui._handle_key(screen, curses.KEY_NPAGE)
+        self.assertGreater(tui.stream_scroll_offset, 1)
+
+        # Adding new event while scrolled keeps offset adjusted so view doesn't jump
+        prev_offset = tui.stream_scroll_offset
+        tui.add_attack_event(AttackEvent(
+            ip="198.51.100.99", method="GET", url="/new_probe",
+            status_code=404, category="exploit", matched_rule="test",
+        ))
+        self.assertEqual(tui.stream_scroll_offset, prev_offset + 1)
+
+        # Jump to Home (oldest) and End (live)
+        tui._handle_key(screen, curses.KEY_HOME)
+        self.assertGreaterEqual(tui.stream_scroll_offset, 10)
+
+        tui._handle_key(screen, curses.KEY_END)
+        self.assertEqual(tui.stream_scroll_offset, 0)
+
+        # Tab switches focus back to bans
+        tui._handle_key(screen, ord("\t"))
+        self.assertEqual(tui.focused_pane, "bans")
+
+    def test_stream_scroll_indicator_rendered_in_dashboard(self):
+        tui = self._tui()
+        for i in range(30):
+            tui.add_attack_event(AttackEvent(
+                ip=f"192.0.2.{i}", method="GET", url=f"/probe_{i}",
+                status_code=404, category="exploit", matched_rule="test",
+            ))
+
+        # When at live head
+        tui.stream_scroll_offset = 0
+        screen_live = FakeScreen(30, 100)
+        tui._draw_dashboard(screen_live, 30, 100)
+        self.assertIn("LIVE", screen_live.text)
+
+        # When scrolled into history
+        tui.stream_scroll_offset = 5
+        screen_hist = FakeScreen(30, 100)
+        tui._draw_dashboard(screen_hist, 30, 100)
+        self.assertIn("+5", screen_hist.text)
+
 
 if __name__ == "__main__":
     unittest.main()

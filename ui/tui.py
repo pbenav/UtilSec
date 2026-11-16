@@ -44,7 +44,9 @@ class SentinelTUI:
         self.running = True
         self.paused = False
         self.view_mode = "split"  # "split", "bans", "stream"
-        self.recent_attacks: Deque[AttackEvent] = deque(maxlen=200)
+        self.focused_pane = "bans"  # "bans" or "stream" in split mode
+        self.stream_scroll_offset = 0
+        self.recent_attacks: Deque[AttackEvent] = deque(maxlen=2000)
         self.screen_attacks: Dict[str, Deque[AttackEvent]] = {}
         self.active_screen_idx = 0
         self._showing_stats = False
@@ -57,11 +59,11 @@ class SentinelTUI:
         # Pre-load recent events from database so stream is never empty
         if self.storage:
             try:
-                for ev in self.storage.load_recent_events(limit=100):
+                for ev in self.storage.load_recent_events(limit=500):
                     self.recent_attacks.append(ev)
                     if ev.source_log:
                         if ev.source_log not in self.screen_attacks:
-                            self.screen_attacks[ev.source_log] = deque(maxlen=200)
+                            self.screen_attacks[ev.source_log] = deque(maxlen=2000)
                         self.screen_attacks[ev.source_log].append(ev)
             except Exception:
                 pass
@@ -98,8 +100,11 @@ class SentinelTUI:
             self.recent_attacks.appendleft(event)
             if event.source_log:
                 if event.source_log not in self.screen_attacks:
-                    self.screen_attacks[event.source_log] = deque(maxlen=200)
+                    self.screen_attacks[event.source_log] = deque(maxlen=2000)
                 self.screen_attacks[event.source_log].appendleft(event)
+            # If inspecting past history, keep view position steady
+            if self.stream_scroll_offset > 0:
+                self.stream_scroll_offset += 1
 
     def set_status(self, msg: str) -> None:
         self.status_msg = msg
@@ -334,7 +339,10 @@ class SentinelTUI:
             split_x = max(35, int(max_x * 0.52)) if self.view_mode == "split" else max_x - 1
 
             # Left Header: Banned IPs
-            stdscr.addstr(4, 2, " BANNED SUBNETS / ATTACKERS ", curses.color_pair(self.C_ALERT) | curses.A_BOLD)
+            is_bans_active = (self.view_mode == "bans") or (self.view_mode == "split" and self.focused_pane == "bans")
+            banned_title = " BANNED SUBNETS / ATTACKERS "
+            banned_attr = (curses.color_pair(self.C_ALERT) | curses.A_BOLD) if is_bans_active else (curses.color_pair(self.C_MUTED) | curses.A_BOLD)
+            stdscr.addstr(4, 2, banned_title, banned_attr)
             
             # Dynamic widths
             reason_w = max(20, split_x - 48)
@@ -407,8 +415,9 @@ class SentinelTUI:
 
             # Draw vertical separator if split
             if self.view_mode == "split":
+                sep_color = curses.color_pair(self.C_WARN) if self.focused_pane == "stream" else curses.color_pair(self.C_MUTED)
                 for y in range(4, max_y - 3):
-                    stdscr.addstr(y, split_x, "│", curses.color_pair(self.C_MUTED))
+                    stdscr.addstr(y, split_x, "│", sep_color)
 
             # The right pane can be arbitrarily narrow (small terminal, long
             # rule names). Never build a format specifier from a negative
@@ -416,19 +425,60 @@ class SentinelTUI:
             if stream_w <= 0:
                 stream_w = 0
 
-            # Stream Header showing current monitored log name
+            if is_global:
+                all_attacks = list(self.recent_attacks)
+            else:
+                all_attacks = list(self.screen_attacks.get(current_screen["id"], []))
+
+            total_stream_events = len(all_attacks)
+            max_stream_scroll = max(0, total_stream_events - table_h)
+            if self.stream_scroll_offset > max_stream_scroll:
+                self.stream_scroll_offset = max_stream_scroll
+
+            # Stream Header showing current monitored log name and scroll state
             if stream_w:
+                if self.stream_scroll_offset > 0:
+                    tag_long = f" [📜 +{self.stream_scroll_offset}/{total_stream_events} | End: En Vivo]"
+                    tag_med = f" [📜 +{self.stream_scroll_offset}/{total_stream_events}]"
+                    tag_short = f" [📜 +{self.stream_scroll_offset}]"
+                else:
+                    tag_long = " [● LIVE]"
+                    tag_med = " [● LIVE]"
+                    tag_short = " [LIVE]"
+
                 if is_global:
-                    stream_title = " LIVE ATTACK STREAM [GLOBAL - ALL LOGS] "
+                    name_full = " LIVE ATTACK STREAM [GLOBAL]"
+                    name_mid = " ATTACK STREAM"
+                    name_short = " STREAM"
                 else:
                     log_disp = os.path.basename(w.log_path) if w else current_screen["name"]
-                    stream_title = f" LIVE ATTACK STREAM ── [{log_disp}] "
-                stdscr.addstr(4, start_x, stream_title[:stream_w], curses.color_pair(self.C_INFO) | curses.A_BOLD)
+                    name_full = f" LIVE ATTACK STREAM ── [{log_disp}]"
+                    name_mid = f" ATTACKS ── [{log_disp}]"
+                    name_short = f" [{log_disp}]"
 
-            if is_global:
-                attacks_to_show = list(self.recent_attacks)[:table_h]
-            else:
-                attacks_to_show = list(self.screen_attacks.get(current_screen["id"], []))[:table_h]
+                # Reserve room for [VIEW: ...] badge on right edge
+                title_avail = max(0, max_x - len(view_label) - 3 - start_x)
+                stream_title = ""
+                for n, t in [
+                    (name_full, tag_long),
+                    (name_mid, tag_long),
+                    (name_mid, tag_med),
+                    (name_short, tag_med),
+                    (name_short, tag_short),
+                    ("", tag_short),
+                ]:
+                    cand = f"{n}{t}".strip()
+                    if len(cand) <= title_avail:
+                        stream_title = cand
+                        break
+                if not stream_title:
+                    stream_title = f"{name_short}{tag_short}".strip()[:title_avail]
+
+                is_stream_active = (self.view_mode == "stream") or (self.view_mode == "split" and self.focused_pane == "stream")
+                title_color = (curses.color_pair(self.C_WARN) | curses.A_BOLD) if is_stream_active else (curses.color_pair(self.C_INFO) | curses.A_BOLD)
+                stdscr.addstr(4, start_x, stream_title, title_color)
+
+            attacks_to_show = all_attacks[self.stream_scroll_offset : self.stream_scroll_offset + table_h]
 
             if not attacks_to_show:
                 empty_msg = (
@@ -500,7 +550,7 @@ class SentinelTUI:
             stdscr.addstr(max_y - 2, 1, f"STATUS: {self.status_msg}"[: max_x - 2], curses.color_pair(self.C_INFO))
 
         # Hotkeys Bar (Line max_y - 1)
-        help_bar = "[Q]uit [0-9]Scr [Tab]View [M]ode [C]onfig [W]AF [B]an [u]nban [Enter]Detalle [A]Rule [D]el [E]stats [P]ause [I]Info"
+        help_bar = "[Q]uit [0-9]Scr [Tab/S]Panel [V]iew [PgUp/PgDn]Scroll [M]ode [C]onfig [W]AF [B]an [u]nban [Enter]Detalle [A]Rule [D]el [E]stats [P]ause [I]Info"
         stdscr.addstr(max_y - 1, 0, help_bar[: max_x - 1], curses.color_pair(self.C_HEADER) | curses.A_BOLD)
 
         # Watermark / branding in bottom-right corner
@@ -835,6 +885,7 @@ class SentinelTUI:
             idx = key - ord("0")
             if idx < len(screens):
                 self.active_screen_idx = idx
+                self.stream_scroll_offset = 0
                 self.set_status(f"Switched to screen {idx}: {screens[idx]['name']}")
             else:
                 self.set_status(f"Screen {idx} does not exist (max: {len(screens) - 1})")
@@ -843,12 +894,14 @@ class SentinelTUI:
             # Next screen
             if screens:
                 self.active_screen_idx = (self.active_screen_idx + 1) % len(screens)
+                self.stream_scroll_offset = 0
                 self.set_status(f"Switched to screen {self.active_screen_idx}: {screens[self.active_screen_idx]['name']}")
 
         elif key in (ord("["), curses.KEY_LEFT):
             # Previous screen
             if screens:
                 self.active_screen_idx = (self.active_screen_idx - 1) % len(screens)
+                self.stream_scroll_offset = 0
                 self.set_status(f"Switched to screen {self.active_screen_idx}: {screens[self.active_screen_idx]['name']}")
 
         elif key in (ord("+"), ord("o"), ord("O")):
@@ -890,15 +943,42 @@ class SentinelTUI:
                     self.active_screen_idx = 0
                     self.set_status(f"Closed screen '{cur_name}'. Switched to GLOBAL.")
 
-        elif key in (ord("\t"), ord("v"), ord("V")):
+        elif key in (ord("s"), ord("S")):
+            # Toggle focus between bans panel and stream panel in split mode
+            if self.view_mode == "split":
+                self.focused_pane = "stream" if self.focused_pane == "bans" else "bans"
+                self.set_status(f"Panel enfocado: {self.focused_pane.upper()} (Usa flechas ↑/↓ para navegar)")
+            elif self.view_mode == "bans":
+                self.view_mode = "stream"
+                self.focused_pane = "stream"
+                self.set_status("Cambiado a modo STREAM")
+            else:
+                self.view_mode = "bans"
+                self.focused_pane = "bans"
+                self.set_status("Cambiado a modo BANS")
+
+        elif key == ord("\t"):
+            # Tab switches focus between BANS and STREAM in split mode, or cycles back to split from single-panel
+            if self.view_mode == "split":
+                self.focused_pane = "stream" if self.focused_pane == "bans" else "bans"
+                self.set_status(f"Panel enfocado: {self.focused_pane.upper()}")
+            else:
+                self.view_mode = "split"
+                self.focused_pane = "bans"
+                self.set_status(f"Modo de vista: {self.view_mode.upper()}")
+
+        elif key in (ord("v"), ord("V")):
             # Cycle view mode
             if self.view_mode == "split":
                 self.view_mode = "bans"
+                self.focused_pane = "bans"
             elif self.view_mode == "bans":
                 self.view_mode = "stream"
+                self.focused_pane = "stream"
             else:
                 self.view_mode = "split"
-            self.set_status(f"Switched view to: {self.view_mode.upper()}")
+                self.focused_pane = "bans"
+            self.set_status(f"Modo de vista: {self.view_mode.upper()}")
 
         elif key in (ord("e"), ord("E")):
             # Toggle statistics screen
@@ -937,14 +1017,70 @@ class SentinelTUI:
                 self._showing_stats = False
                 self.set_status("Panel de estadísticas cerrado.")
 
-        elif key == curses.KEY_UP:
-            if self.selected_idx > 0:
-                self.selected_idx -= 1
+        elif key in (curses.KEY_UP, ord("k")):
+            if self.view_mode == "stream" or (self.view_mode == "split" and self.focused_pane == "stream"):
+                if self.stream_scroll_offset > 0:
+                    self.stream_scroll_offset -= 1
+                    if self.stream_scroll_offset == 0:
+                        self.set_status("Stream: EN VIVO (Live)")
+                    else:
+                        self.set_status(f"Stream: +{self.stream_scroll_offset} eventos")
+            else:
+                if self.selected_idx > 0:
+                    self.selected_idx -= 1
 
-        elif key == curses.KEY_DOWN:
-            bans_count = len(self.firewall.get_active_bans_list())
-            if self.selected_idx < bans_count - 1:
-                self.selected_idx += 1
+        elif key in (curses.KEY_DOWN, ord("j")):
+            if self.view_mode == "stream" or (self.view_mode == "split" and self.focused_pane == "stream"):
+                is_global = (self.active_screen_idx == 0)
+                screens = self.get_screens()
+                current_screen = screens[self.active_screen_idx] if self.active_screen_idx < len(screens) else screens[0]
+                all_attacks = self.recent_attacks if is_global else self.screen_attacks.get(current_screen["id"], [])
+                max_y, _ = stdscr.getmaxyx()
+                table_h = max(1, max_y - 9)
+                max_scroll = max(0, len(all_attacks) - table_h)
+                if self.stream_scroll_offset < max_scroll:
+                    self.stream_scroll_offset += 1
+                    self.set_status(f"Stream: +{self.stream_scroll_offset} eventos (hacia más antiguos) [End: En Vivo]")
+            else:
+                bans_count = len(self.firewall.get_active_bans_list())
+                if self.selected_idx < bans_count - 1:
+                    self.selected_idx += 1
+
+        elif key in (curses.KEY_NPAGE,):  # Page Down: scroll down into older attacks
+            is_global = (self.active_screen_idx == 0)
+            screens = self.get_screens()
+            current_screen = screens[self.active_screen_idx] if self.active_screen_idx < len(screens) else screens[0]
+            all_attacks = self.recent_attacks if is_global else self.screen_attacks.get(current_screen["id"], [])
+            max_y, _ = stdscr.getmaxyx()
+            table_h = max(1, max_y - 9)
+            step = max(1, table_h // 2)
+            max_scroll = max(0, len(all_attacks) - table_h)
+            self.stream_scroll_offset = min(max_scroll, self.stream_scroll_offset + step)
+            self.set_status(f"Stream: +{self.stream_scroll_offset}/{max_scroll} eventos [End: Volver a En Vivo]")
+
+        elif key in (curses.KEY_PPAGE,):  # Page Up: scroll up towards newer attacks / live
+            max_y, _ = stdscr.getmaxyx()
+            table_h = max(1, max_y - 9)
+            step = max(1, table_h // 2)
+            self.stream_scroll_offset = max(0, self.stream_scroll_offset - step)
+            if self.stream_scroll_offset == 0:
+                self.set_status("Stream: EN VIVO (Live)")
+            else:
+                self.set_status(f"Stream: +{self.stream_scroll_offset} eventos [End: Volver a En Vivo]")
+
+        elif key in (curses.KEY_HOME,):  # Home: jump to oldest events in memory
+            is_global = (self.active_screen_idx == 0)
+            screens = self.get_screens()
+            current_screen = screens[self.active_screen_idx] if self.active_screen_idx < len(screens) else screens[0]
+            all_attacks = self.recent_attacks if is_global else self.screen_attacks.get(current_screen["id"], [])
+            max_y, _ = stdscr.getmaxyx()
+            table_h = max(1, max_y - 9)
+            self.stream_scroll_offset = max(0, len(all_attacks) - table_h)
+            self.set_status(f"Stream: Inicio del historial (+{self.stream_scroll_offset} eventos) [End: En Vivo]")
+
+        elif key in (curses.KEY_END,):  # End: jump directly to live head
+            self.stream_scroll_offset = 0
+            self.set_status("Stream: EN VIVO (Live)")
 
         elif key in (curses.KEY_ENTER, 10, 13):
             bans = self.firewall.get_active_bans_list()

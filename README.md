@@ -120,8 +120,13 @@ python3 tools/reporter.py
 
 | Tecla | Acción |
 |---|---|
-| `↑` / `↓` | Navegar y seleccionar una subred/IP de la tabla de bloqueados |
-| `[Tab]` / `[V]` | **Alternar vista**: Dividida, Solo transmisión (*stream*) a pantalla completa o Solo Bloqueados |
+| `[Tab]` / `[S]` | **Alternar foco** entre el panel de Bloqueados y el Live Stream (en vista dividida) |
+| `[V]` | **Alternar vista**: Dividida (*split*), Solo Bloqueados o Solo Live Stream a pantalla completa |
+| `↑` / `↓` | Navegar la tabla de bloqueados o desplazarse línea a línea en el Live Stream según el foco |
+| `[AvPág]` / `[RePág]` | **Scroll en Live Stream**: Desplazarse por el historial de ataques (hacia más antiguos / recientes) |
+| `[Inicio]` (`Home`) | **Saltar al inicio**: Ver los ataques más antiguos retenidos en memoria |
+| `[Fin]` (`End`) | **Volver al directo**: Regresar instantáneamente al flujo en vivo (*Live*) |
+| `[0-9]` / `[` / `]` | **Cambiar de pantalla**: Alternar entre vista Global y los logs individuales |
 | `[U]` | **Desbloquear** inmediatamente la subred/IP seleccionada |
 | `[B]` | **Bloquear** manualmente cualquier IP o subred (ej. `1.2.3.4` o `1.2.3.0/24`) |
 | `[A]` | **Añadir nueva regla/cadena de ataque** en caliente y guardarla en `config.json` |
