@@ -20,6 +20,7 @@ from core.models import AttackEvent, BanRecord
 from core.probes import ProbeWatchdog
 from core.storage import StorageManager
 from core.watcher import LogWatcher, LogWatcherManager
+from core.geoip import GeoIPLookup
 from ui.tui import SentinelTUI
 
 
@@ -104,8 +105,11 @@ def main():
 
     # 1. Setup storage first (needed for log config persistence)
     storage = StorageManager(db_path="sentinel_history.db")
+    
+    # 2. Initialize GeoIP lookup *before* config load, as config might depend on its path
+    geoip_lookup = GeoIPLookup()
 
-    # 2. Load configuration
+    # 3. Load configuration
     config = ConfigManager(config_path=args.config)
     logging.getLogger("UtilSec").info("Loaded config: %s", args.config)
     logging.getLogger("UtilSec").info("Configured log files: %s", config.log_files)
@@ -187,7 +191,7 @@ def main():
         logger.warning("Running in dry-run mode as root: unnecessary privilege.")
 
     # 4. Setup Attack Detector
-    detector = AttackDetector(config=config)
+    detector = AttackDetector(config=config, geoip=geoip_lookup)
     # The 403/404 rate limiter only sees a short in-memory window, so a
     # scanner that spreads its probes over hours is never banned. This
     # watchdog accumulates them over `probe_ban_window` (default 24h).
@@ -354,13 +358,14 @@ def main():
         logger.info("[*] Press Ctrl+C to stop.")
 
         try:
-            while True:
+            for _ in range(10):
                 time.sleep(1.0)
                 if config.check_and_reload_if_modified():
                     detector.reload_rules()
                     if hasattr(firewall, "whitelist_networks"):
                         firewall.whitelist_networks = list(config.whitelist_networks)
                     logger.info("[CONFIG] config.json modified externally: configuration hot-reloaded successfully.")
+            logger.info("[*] Dry-run test period (10s) finished. Exiting gracefully.")
         except KeyboardInterrupt:
             shutdown()
 

@@ -13,7 +13,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from core.config import parse_ip_or_network
 from core.models import BanRecord
 from core.storage import StorageManager
-from core.geoip import geoip_lookup
+from core.geoip import GeoIPLookup
 from core.backends import DryRunBackend, IptablesBackend
 
 logger = logging.getLogger("UtilSec.Firewall")
@@ -703,7 +703,7 @@ class FirewallManager:
                     status="SIMULATED" if self.dry_run else "BANNED",
                     backend=self.active_backend,
                     last_url=last_url,
-                    country=geoip_lookup.get_country(ip.split('/')[0]),
+                    country=self.geoip_lookup_instance.get_country(ip.split('/')[0]),
                 )
                 self.active_bans[ip] = record
                 created = True

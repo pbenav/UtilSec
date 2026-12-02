@@ -8,7 +8,7 @@ from typing import Deque, Dict, List, Optional, Tuple
 
 from core.config import ConfigManager
 from core.models import AttackEvent, Rule
-from core.geoip import geoip_lookup
+from core.geoip import GeoIPLookup
 from core.behavioral import EarlyStageReconEngine, ReconEvaluationResult
 
 # Rate-limit bookkeeping is bounded on purpose: a scanner rotating through
@@ -22,7 +22,7 @@ HISTORY_MAX_TRACKED_IPS = 100_000
 class AttackDetector:
     """Detects malicious requests using string patterns, regex heuristics, and rate limiting."""
 
-    def __init__(self, config: ConfigManager):
+    def __init__(self, config: ConfigManager, geoip: GeoIPLookup):
         self.config = config
         self.compiled_rules: List[Tuple[Rule, Optional[re.Pattern]]] = []
         self._compile_rules()
@@ -146,7 +146,7 @@ class AttackDetector:
                     category=rule.category,
                     raw_line=raw_line,
                     source_log=source_log,
-                    country=geoip_lookup.get_country(ip),
+                    country=self.geoip.get_country(ip),
                 )
                 # If rule is critical, host is already banned, or status is 404/403/500, ban immediately!
                 if rule.critical or is_banned or status_code in (404, 403):
@@ -166,7 +166,7 @@ class AttackDetector:
                 category="repeat_attack",
                 raw_line=raw_line,
                 source_log=source_log,
-                    country=geoip_lookup.get_country(ip),
+                    country=self.geoip.get_country(ip),
             )
             return event, True, f"Repeat Attack from Banned IP ({status_code})"
 
@@ -207,7 +207,7 @@ class AttackDetector:
                     category=recon_res.category,
                     raw_line=raw_line,
                     source_log=source_log,
-                    country=geoip_lookup.get_country(ip),
+                    country=self.geoip.get_country(ip),
                 )
                 ban_reason = f"Proactive Recon Mitigation (Score: {recon_res.suspicion_score:.1f}) - {'; '.join(recon_res.reasons)}"
                 return event, True, ban_reason
@@ -232,7 +232,7 @@ class AttackDetector:
                     category="forbidden",
                     raw_line=raw_line,
                     source_log=source_log,
-                    country=geoip_lookup.get_country(ip),
+                    country=self.geoip.get_country(ip),
                 )
                 reason = f"HTTP 403 Forbidden ({count} hit{'s' if count > 1 else ''})"
                 history.clear()
@@ -247,7 +247,7 @@ class AttackDetector:
                     category="probe",
                     raw_line=raw_line,
                     source_log=source_log,
-                    country=geoip_lookup.get_country(ip),
+                    country=self.geoip.get_country(ip),
                 )
                 return event, False, ""
 
@@ -277,7 +277,7 @@ class AttackDetector:
                     category="rate_limit",
                     raw_line=raw_line,
                     source_log=source_log,
-                    country=geoip_lookup.get_country(ip),
+                    country=self.geoip.get_country(ip),
                 )
                 reason = f"Exceeded 404 limit: {count} hits in {self.config.window_seconds}s"
                 history.clear()
@@ -292,7 +292,7 @@ class AttackDetector:
                     category="probe",
                     raw_line=raw_line,
                     source_log=source_log,
-                    country=geoip_lookup.get_country(ip),
+                    country=self.geoip.get_country(ip),
                 )
                 return event, False, ""
 
@@ -310,7 +310,7 @@ class AttackDetector:
                     category="structural_anomaly",
                     raw_line=raw_line,
                     source_log=source_log,
-                    country=geoip_lookup.get_country(ip),
+                    country=self.geoip.get_country(ip),
                 )
                 return event, False, ""
             elif recon_res.journey_anomaly:
@@ -323,7 +323,7 @@ class AttackDetector:
                     category="journey_anomaly",
                     raw_line=raw_line,
                     source_log=source_log,
-                    country=geoip_lookup.get_country(ip),
+                    country=self.geoip.get_country(ip),
                 )
                 return event, False, ""
             elif self.recon_engine.sliding_tracker.is_sensitive_probe(url):
@@ -336,7 +336,7 @@ class AttackDetector:
                     category="probe",
                     raw_line=raw_line,
                     source_log=source_log,
-                    country=geoip_lookup.get_country(ip),
+                    country=self.geoip.get_country(ip),
                 )
                 return event, False, ""
 
