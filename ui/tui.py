@@ -1915,6 +1915,7 @@ class SentinelTUI:
                     recent_attacks=self.recent_attacks,
                     screen_attacks=self.screen_attacks,
                     storage=self.storage,
+                    geoip_lookup=getattr(self.detector, "geoip", None),
                 )
                 stats = analytics.get_all_stats()
                 with self._analytics_lock:

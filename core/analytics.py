@@ -278,6 +278,36 @@ class AttackAnalytics:
     # Geolocation helpers
     # ------------------------------------------------------------------
 
+    def _get_country_from_ip(self, ip: str) -> str:
+        """Return a country code for an IP, preferring the local GeoIP DB.
+
+        When a GeoIPLookup instance is injected, resolution is synchronous and
+        local. Otherwise we fall back to a non-blocking RIPE cache: cached
+        values are returned immediately and misses are queued for background
+        resolution (returning a placeholder until resolved).
+        """
+        if not ip:
+            return "??"
+
+        # Preferred path: local MaxMind/GeoLite2 database (fast, no network).
+        if self.geoip_lookup is not None:
+            try:
+                code = self.geoip_lookup.get_country(ip)
+                if code:
+                    return code.upper()
+            except Exception as exc:
+                logger.debug("GeoIP lookup failed for %s: %s", ip, exc)
+            return "??"
+
+        # Fallback path: async RIPE NCC lookup with in-memory cache.
+        cached = self._get_cached_geo(ip)
+        if cached:
+            return cached
+
+        self._queue_geo_lookups([ip])
+        # Placeholder while the background worker resolves the IP.
+        return "??"
+
     def _queue_geo_lookups(self, ips: List[str]) -> None:
         """Trigger background resolution for IPs not yet cached or currently resolving."""
         with self._geo_resolving_lock:
