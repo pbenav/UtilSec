@@ -16,6 +16,7 @@ import fcntl
 from core.config import ConfigManager
 from core.detector import AttackDetector
 from core.firewall import FirewallManager
+from core.gone_manager import GoneManager
 from core.models import AttackEvent, BanRecord
 from core.probes import ProbeWatchdog
 from core.storage import StorageManager
@@ -190,8 +191,9 @@ def main():
         print("[!] Considera relanzar sin sudo; el modo --live es el único que necesita root.")
         logger.warning("Running in dry-run mode as root: unnecessary privilege.")
 
-    # 4. Setup Attack Detector
+    # 4. Setup Attack Detector & 410 Gone Manager
     detector = AttackDetector(config=config, geoip=geoip_lookup)
+    gone_mgr = GoneManager(config=config, storage=storage, dry_run=dry_run)
     # The 403/404 rate limiter only sees a short in-memory window, so a
     # scanner that spreads its probes over hours is never banned. This
     # watchdog accumulates them over `probe_ban_window` (default 24h).
@@ -200,6 +202,9 @@ def main():
     # 5. Handler for parsed requests
     def on_request(ip: str, method: str, url: str, status: int, raw_line: str, source_log: str = "default"):
         try:
+            if status in (200, 301, 302):
+                gone_mgr.record_ok_url(url)
+
             # Check if this IP is already banned (e.g. burst attack arriving on existing socket)
             already_banned = firewall.is_ip_banned(ip)
             if already_banned:
@@ -211,7 +216,18 @@ def main():
             )
 
             if event:
-                if event.category == "probe" and not (should_ban or already_banned):
+                if event.category == "gone_served":
+                    gone_mgr.record_410_served(url)
+                elif event.category == "bot_404":
+                    rule, promoted = gone_mgr.record_bot_404(
+                        ip=ip, url=url, matched_rule=event.matched_rule, source_log=source_log
+                    )
+                    if promoted and rule:
+                        event.category = "gone_promoted"
+                        event.matched_rule = f"Auto-410 Gone ({rule.rule_type}: {rule.pattern})"
+                        if tui_ref[0]:
+                            tui_ref[0].set_status(f"Auto-410 Gone añadido: {rule.rule_type}={rule.pattern} [{rule.status}]")
+                elif event.category == "probe" and not (should_ban or already_banned):
                     # Counted before log_event() so the history restored from
                     # SQLite never includes the probe being handled right now.
                     fired = probe_watchdog.record(ip)
@@ -282,6 +298,7 @@ def main():
             firewall=firewall,
             watcher_manager=watcher_mgr,
             storage=storage,
+            gone_manager=gone_mgr,
         )
         tui_ref[0] = tui
 

@@ -28,6 +28,7 @@ class SentinelTUI:
         watcher: Optional[LogWatcher] = None,
         watcher_manager: Optional[LogWatcherManager] = None,
         storage: Optional[Any] = None,
+        gone_manager: Optional[Any] = None,
     ):
         self.config = config
         self.detector = detector
@@ -35,6 +36,7 @@ class SentinelTUI:
         self.watcher = watcher
         self.watcher_manager = watcher_manager
         self.storage = storage
+        self.gone_manager = gone_manager
 
         # Backwards compatibility: if only watcher is provided, wrap in manager
         if not self.watcher_manager and self.watcher:
@@ -285,14 +287,18 @@ class SentinelTUI:
         total_404s = self.detector.total_404s
         total_scanned = self.detector.total_analyzed
 
+        total_410s = getattr(self.detector, "total_410s", 0)
+        gone_count = len(self.gone_manager.rules) if self.gone_manager else 0
+
         if is_global:
             log_names = [s["name"] for s in screens if s["id"] != "global"]
             names_summary = ", ".join(log_names)
-            if len(names_summary) > 28:
-                names_summary = names_summary[:25] + ".."
+            if len(names_summary) > 24:
+                names_summary = names_summary[:21] + ".."
             stats_line = (
                 f" [GLOBAL BANS: {active_bans_count}]  "
                 f" [ATTACKS: {total_attacks}]  "
+                f" [410: {gone_count} ({total_410s} hits)]  "
                 f" [SCANNED: {total_scanned:,}]  "
                 f" [LOGS ({len(log_names)}): {names_summary or 'None'}]  "
                 f" [PAUSED: {'YES' if self.paused else 'NO'}]"
@@ -514,14 +520,19 @@ class SentinelTUI:
                         disp = (txt + pad + tag)[:stream_w]
                     else:
                         disp = txt[:stream_w]
-                    color = (
-                        self.C_ALERT
-                        if ev.category in (
-                            "credentials", "webshell", "traversal", "exploit",
-                            "forbidden", "rate_limit", "repeat_attack", "heuristic", "user"
-                        )
-                        else self.C_WARN
-                    )
+                    if ev.category == "gone_served":
+                        color = self.C_SUCCESS
+                    elif ev.category == "bot_404":
+                        color = self.C_INFO
+                    elif ev.category == "gone_promoted":
+                        color = self.C_WARN
+                    elif ev.category in (
+                        "credentials", "webshell", "traversal", "exploit",
+                        "forbidden", "rate_limit", "repeat_attack", "heuristic", "user"
+                    ):
+                        color = self.C_ALERT
+                    else:
+                        color = self.C_WARN
                     # If the attacker IP is whitelisted, show in green so operator can spot overblocking
                     try:
                         # Normalize IP to strip ports or brackets (e.g. '1.2.3.4:54321' -> '1.2.3.4')
@@ -550,7 +561,7 @@ class SentinelTUI:
             stdscr.addstr(max_y - 2, 1, f"STATUS: {self.status_msg}"[: max_x - 2], curses.color_pair(self.C_INFO))
 
         # Hotkeys Bar (Line max_y - 1)
-        help_bar = "[Q]uit [0-9]Scr [Tab/S]Panel [V]iew [PgUp/PgDn]Scroll [M]ode [C]onfig [W]AF [B]an [u]nban [Enter]Detalle [A]Rule [D]el [E]stats [P]ause [I]Info"
+        help_bar = "[Q]uit [0-9]Scr [Tab/S]Panel [V]iew [PgUp/PgDn]Scroll [M]ode [C]onfig [W]AF [G]410 [B]an [u]nban [Enter]Detalle [A]Rule [D]el [E]stats [P]ause [I]Info"
         stdscr.addstr(max_y - 1, 0, help_bar[: max_x - 1], curses.color_pair(self.C_HEADER) | curses.A_BOLD)
 
         # Watermark / branding in bottom-right corner
@@ -1244,6 +1255,9 @@ class SentinelTUI:
 
         elif key in (ord('w'), ord('W')):
             self._show_waf_modal(stdscr)
+
+        elif key in (ord('g'), ord('G')):
+            self._show_410_modal(stdscr)
 
         elif key in (ord("i"), ord("I")):
             # Show copyright / about modal
@@ -2000,6 +2014,8 @@ class SentinelTUI:
         attack_rate = overall.get("attack_rate", 0.0)
         total_404 = overall.get("total_404s", 0)
         total_403 = overall.get("total_403s", 0)
+        total_410 = overall.get("total_410s", 0)
+        gone_rules_count = len(self.gone_manager.rules) if self.gone_manager else 0
         active_bans = overall.get("active_bans", 0)
         total_banned = overall.get("total_banned", 0)
         unique_ips = overall.get("unique_ips", 0)
@@ -2032,6 +2048,7 @@ class SentinelTUI:
             f"  Sondeos (no banean):    {total_probes:,}",
             f"  Tasa de ataque:        {attack_rate:.1f}%",
             f"  Errores HTTP 404/403:  {total_404:,} / {total_403:,}",
+            f"  410 Gone (Reglas/Hits): {gone_rules_count:,} / {total_410:,}",
             f"  IPs bloqueadas:        {active_bans:,} activas (Total: {total_banned:,})",
             f"  IPs atacantes únicas:  {unique_ips:,}",
         ]
@@ -2276,6 +2293,97 @@ class SentinelTUI:
             elif k in (curses.KEY_DOWN, ord('j')) and offset < max(0, len(lines) - visible_lines):
                 offset += 1
 
+    def _show_410_modal(self, stdscr) -> None:
+        """Interactive manager for HTTP 410 Gone rules (crawler 404 & spam URL cleanup)."""
+        if not self.gone_manager:
+            self.set_status("Gestor 410 Gone no inicializado.")
+            return
+
+        stdscr.timeout(-1)
+        selected_idx = 0
+
+        try:
+            while True:
+                stdscr.erase()
+                max_y, max_x = stdscr.getmaxyx()
+                if max_y < 14 or max_x < 60:
+                    self._draw_too_small(stdscr, max_y, max_x)
+                    k = stdscr.getch()
+                    if k in (ord("q"), ord("Q"), 27):
+                        break
+                    continue
+
+                title = " [ HTTP 410 GONE MANAGER - LIMPIEZA DE BOTS ] "
+                stdscr.addstr(1, max(0, (max_x - len(title)) // 2), title, curses.color_pair(self.C_HEADER) | curses.A_BOLD)
+
+                auto_state = "ACTIVADO" if self.config.auto_410_enabled else "DESACTIVADO"
+                auto_color = self.C_SUCCESS if self.config.auto_410_enabled else self.C_WARN
+                mode_lbl = "SIMULADO (dry-run)" if self.gone_manager.dry_run else "EN VIVO (Apache)"
+                conf_path = getattr(self.config, "auto_410_apache_conf", "/etc/apache2/conf-available/utilsec-410-gone.conf")
+                total_410 = getattr(self.detector, "total_410s", 0)
+
+                stdscr.addstr(3, 3, f"Auto-410: ", curses.color_pair(self.C_INFO))
+                stdscr.addstr(3, 13, f"{auto_state} (umbral: {self.config.auto_410_threshold} hits)", curses.color_pair(auto_color) | curses.A_BOLD)
+                stdscr.addstr(3, min(max_x - 28, 48), f"Modo: {mode_lbl}"[: max_x - 49], curses.color_pair(self.C_WARN if self.gone_manager.dry_run else self.C_SUCCESS))
+                stdscr.addstr(4, 3, f"Conf Apache: {conf_path}   |   Respuestas 410 servidas: {total_410:,}"[: max_x - 5], curses.color_pair(self.C_MUTED))
+
+                rules = self.gone_manager.get_rules_list()
+                hdr = f"  {'TIPO':<12} {'PATRÓN':<30} {'HITS':<6} {'ESTADO':<10} {'MOTIVO'}"
+                stdscr.addstr(6, 2, hdr[: max_x - 4], curses.color_pair(self.C_DEFAULT) | curses.A_UNDERLINE)
+
+                list_h = max(1, max_y - 11)
+                if not rules:
+                    stdscr.addstr(8, 4, "No hay reglas 410 Gone registradas todavía. Pulsa [N] para añadir una.", curses.color_pair(self.C_MUTED))
+                else:
+                    selected_idx = max(0, min(selected_idx, len(rules) - 1))
+                    start_i = max(0, selected_idx - list_h + 1)
+                    for row_i, rule in enumerate(rules[start_i : start_i + list_h]):
+                        y = 7 + row_i
+                        abs_i = start_i + row_i
+                        pat_disp = (rule.pattern[:28] + "..") if len(rule.pattern) > 30 else rule.pattern
+                        line = f"  {rule.rule_type:<12} {pat_disp:<30} {rule.hits:<6} {rule.status:<10} {rule.reason}"
+                        attr = curses.A_REVERSE if abs_i == selected_idx else curses.A_NORMAL
+                        color = self.C_SUCCESS if rule.status == "ACTIVE" else (self.C_ALERT if rule.status == "ERROR" else self.C_WARN)
+                        stdscr.addstr(y, 2, line[: max_x - 4], curses.color_pair(color) | attr)
+
+                stdscr.addstr(max_y - 3, 2, "─" * max(1, max_x - 4), curses.color_pair(self.C_MUTED))
+                help_line = " [N]ueva regla  [D]Borrar  [S]incronizar Apache  [T]oggle Auto-410  [↑/↓]Nav  [Q/Esc]Volver"
+                stdscr.addstr(max_y - 2, 2, help_line[: max_x - 4], curses.color_pair(self.C_INFO) | curses.A_BOLD)
+                stdscr.refresh()
+
+                k = stdscr.getch()
+                if k in (ord("q"), ord("Q"), 27):
+                    break
+                elif k in (curses.KEY_UP, ord("k")) and rules:
+                    selected_idx = max(0, selected_idx - 1)
+                elif k in (curses.KEY_DOWN, ord("j")) and rules:
+                    selected_idx = min(len(rules) - 1, selected_idx + 1)
+                elif k in (ord("n"), ord("N")):
+                    rtype = self._menu_select(stdscr, "Tipo de regla 410 Gone:", [
+                        ("query_param", "Parámetro Query (ej: a para ?a=...)"),
+                        ("prefix", "Prefijo de ruta (ej: /shops/caimacam)"),
+                        ("exact", "Ruta exacta (ej: /spam-antiguo.html)"),
+                    ])
+                    if rtype:
+                        pat = self._prompt_input(stdscr, f"Patrón ({rtype}): ")
+                        if pat and pat.strip():
+                            self.gone_manager.add_manual_rule(rtype, pat.strip(), "Manual 410 Rule")
+                            self.set_status(f"Regla 410 añadida: {rtype}={pat.strip()}")
+                elif k in (ord("d"), ord("D")) and rules:
+                    target = rules[selected_idx]
+                    self.gone_manager.remove_rule(target.rule_type, target.pattern)
+                    self.set_status(f"Regla 410 eliminada: {target.rule_type}={target.pattern}")
+                elif k in (ord("s"), ord("S")):
+                    ok, msg = self.gone_manager.sync_apache_conf()
+                    self.set_status(f"Apache 410 Sync: {msg}" if ok else f"Error Apache 410: {msg}")
+                elif k in (ord("t"), ord("T")):
+                    self.config.auto_410_enabled = not self.config.auto_410_enabled
+                    self.config.raw_config["auto_410_enabled"] = self.config.auto_410_enabled
+                    self.config.save()
+                    self.set_status(f"Auto-410 {'ACTIVADO' if self.config.auto_410_enabled else 'DESACTIVADO'}")
+        finally:
+            stdscr.timeout(100)
+
     def _show_waf_modal(self, stdscr):
         from core.waf import waf_mgr
         stdscr.erase()
@@ -2420,7 +2528,8 @@ class SentinelTUI:
             f"  Ataques (histórico):    {total_attacks:,} (Sesión: {session_attacks:,})",
             f"  Sondeos (no banean):    {total_probes:,}",
             f"  Tasa de ataque:        {attack_rate:.1f}%",
-            f"  Errores 404 / 403:     {total_404:,} / {total_403:,}",
+            f"  Errores 404 / 403 / 410: {total_404:,} / {total_403:,} / {overall.get('total_410s', 0):,}",
+            f"  Reglas 410 Gone:         {(len(self.gone_manager.rules) if self.gone_manager else 0):,}",
         ]
         if since_str:
             stat_lines.append(since_str)

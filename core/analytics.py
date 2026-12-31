@@ -14,6 +14,7 @@ from urllib.error import URLError
 from urllib.request import Request, urlopen
 
 from core.models import AttackEvent, Rule
+from core.geoip import GeoIPLookup # Importar la clase para el tipado
 
 logger = logging.getLogger("UtilSec.Analytics")
 
@@ -27,11 +28,13 @@ class AttackAnalytics:
         recent_attacks: Deque[AttackEvent],
         screen_attacks: Dict[str, Deque[AttackEvent]],
         storage=None,
+        geoip_lookup: Optional[GeoIPLookup] = None # <-- Inyección
     ) -> None:
         self.detector = detector
         self.recent_attacks = recent_attacks
         self.screen_attacks = screen_attacks
         self.storage = storage
+        self.geoip_lookup = geoip_lookup # Injected dependency
 
         # Geolocation cache: ip -> country_code
         self._geo_cache: Dict[str, str] = {}
@@ -81,6 +84,7 @@ class AttackAnalytics:
         session_analyzed = self.detector.total_analyzed
         session_404s = self.detector.total_404s
         session_403s = self.detector.total_403s
+        session_410s = getattr(self.detector, "total_410s", 0)
 
         total_events = session_attacks
         active_bans = 0
@@ -120,6 +124,7 @@ class AttackAnalytics:
             "attack_rate": attack_rate,
             "total_404s": session_404s,
             "total_403s": session_403s,
+            "total_410s": session_410s,
             "active_bans": active_bans,
             "total_banned": total_banned,
             "unique_ips": unique_ips,
@@ -241,20 +246,14 @@ class AttackAnalytics:
             return []
 
         country_data: Dict[str, dict] = {}
-        missing_ips: List[str] = []
-
         for ip, count, pct in top_ips:
-            from core.geoip import geoip_lookup
-            code = geoip_lookup.get_country(ip)
+            code = self._get_country_from_ip(ip)
 
             if code not in country_data:
                 country_data[code] = {"count": 0, "ips": []}
             country_data[code]["count"] += count
             if ip not in country_data[code]["ips"]:
                 country_data[code]["ips"].append(ip)
-
-        # Trigger background resolution for missing IPs without blocking
-
 
         total = sum(d["count"] for d in country_data.values())
         result = [

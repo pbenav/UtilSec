@@ -87,6 +87,7 @@ class FirewallManager:
         config=None,
         whitelist_networks: Optional[List] = None,
         audit_dir: Optional[str] = None,
+        geoip_lookup: Optional[GeoIPLookup] = None,
     ):
         self.requested_backend = backend
         self.dry_run = dry_run
@@ -106,6 +107,7 @@ class FirewallManager:
         self.audit_dir = audit_dir or os.environ.get("UTILSEC_AUDIT_DIR") or "."
         self._audit_lock = threading.Lock()
         self._audit_seen: Dict[str, set] = {}
+        self.geoip_lookup_instance = geoip_lookup # Store the instance
 
         # Debounce for connection killing: an attacker flooding the log must not
         # trigger a fork/exec storm (ss + conntrack per line).
@@ -133,9 +135,9 @@ class FirewallManager:
         self._init_scripts()
         # Initialize backend abstraction
         if self.active_backend == "iptables":
-            self.backend = IptablesBackend(dry_run=self.dry_run, whitelist_nets=self.whitelist_networks)
+            self.backend = IptablesBackend(dry_run=self.dry_run, whitelist_nets=self.whitelist_networks, geoip_lookup=self.geoip_lookup_instance)
         else:
-            self.backend = DryRunBackend(dry_run=self.dry_run, whitelist_nets=self.whitelist_networks)
+            self.backend = DryRunBackend(dry_run=self.dry_run, whitelist_nets=self.whitelist_networks, geoip_lookup=self.geoip_lookup_instance)
 
         # Step 1: Load existing active bans from storage and normalize to /24 subnets
         if self.storage:

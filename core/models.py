@@ -69,3 +69,15 @@ class Rule:
     enabled: bool = True
     hits: int = 0
 
+
+@dataclass
+class GoneRule:
+    pattern: str
+    rule_type: str = "prefix"  # "exact", "prefix", "query_param"
+    reason: str = "Bot 404 / Spam Cleanup"
+    hits: int = 1
+    status: str = "SIMULATED"  # "ACTIVE" or "SIMULATED"
+    created_at: float = 0.0
+    last_hit_at: float = 0.0
+    source_log: str = ""
+

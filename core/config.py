@@ -129,6 +129,13 @@ class ConfigManager:
             str(p).strip().lower() for p in self.raw_config.get("ignored_paths", []) if str(p).strip()
         ]
 
+        # Automatic 410 Gone management for crawlers / residual SEO spam URLs
+        self.auto_410_enabled = bool(self.raw_config.get("auto_410_enabled", True))
+        self.auto_410_threshold = max(1, int(self.raw_config.get("auto_410_threshold", 2)))
+        self.auto_410_apache_conf = str(
+            self.raw_config.get("auto_410_apache_conf", "/etc/apache2/conf-available/utilsec-410-gone.conf")
+        )
+
         # Parse whitelist
         self.whitelist_raw = self.raw_config.get("whitelist", [
             "127.0.0.1", "::1", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"

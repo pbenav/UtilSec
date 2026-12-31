@@ -22,8 +22,9 @@ HISTORY_MAX_TRACKED_IPS = 100_000
 class AttackDetector:
     """Detects malicious requests using string patterns, regex heuristics, and rate limiting."""
 
-    def __init__(self, config: ConfigManager, geoip: GeoIPLookup):
+    def __init__(self, config: ConfigManager, geoip: Optional[GeoIPLookup] = None):
         self.config = config
+        self.geoip = geoip or GeoIPLookup()
         self.compiled_rules: List[Tuple[Rule, Optional[re.Pattern]]] = []
         self._compile_rules()
 
@@ -37,6 +38,7 @@ class AttackDetector:
         self.total_analyzed = 0
         self.total_404s = 0
         self.total_403s = 0
+        self.total_410s = 0
         self.total_attacks_detected = 0
         self.started_at: datetime = datetime.now()
         self._last_history_sweep = time.time()
@@ -86,6 +88,7 @@ class AttackDetector:
         self.total_analyzed = 0
         self.total_404s = 0
         self.total_403s = 0
+        self.total_410s = 0
         self.total_attacks_detected = 0
         self.started_at = datetime.now()
         self.ip_404_history.clear()
@@ -112,6 +115,8 @@ class AttackDetector:
             self.total_404s += 1
         elif status_code == 403:
             self.total_403s += 1
+        elif status_code == 410:
+            self.total_410s += 1
 
         # Check whitelist first
         if self.config.is_ip_whitelisted(ip):
@@ -124,6 +129,30 @@ class AttackDetector:
         # Check if path is in ignored paths list
         is_ignored_path = self.config.is_path_ignored(url)
 
+        # Identify known crawlers early so 404s / residual SEO spam become 410 candidates instead of IP bans
+        crawler_signatures = [
+            "googlebot", "bingbot", "yandexbot", "ahrefsbot", "mj12bot",
+            "petalbot", "semrushbot", "slurp", "duckduckbot", "baiduspider",
+            "facebookexternalhit", "twitterbot", "linkedinbot", "applebot", "crawler", "spider",
+        ]
+        raw_lower = raw_line.lower()
+        is_crawler = any(bot in raw_lower for bot in crawler_signatures)
+
+        # Record already-mitigated HTTP 410 Gone responses
+        if status_code == 410:
+            event = AttackEvent(
+                ip=ip,
+                method=method,
+                url=url,
+                status_code=status_code,
+                matched_rule="HTTP 410 Gone Served",
+                category="gone_served",
+                raw_line=raw_line,
+                source_log=source_log,
+                country=self.geoip.get_country(ip),
+            )
+            return event, False, ""
+
         # 1. Match against configured rules and AI heuristics
         for rule, comp_regex in self.compiled_rules:
             matched = False
@@ -135,6 +164,20 @@ class AttackDetector:
                     matched = True
 
             if matched:
+                if is_crawler and (status_code == 404 or not rule.critical or "spam" in rule.name.lower()):
+                    event = AttackEvent(
+                        ip=ip,
+                        method=method,
+                        url=url,
+                        status_code=status_code,
+                        matched_rule=f"Bot 404 ({rule.name})",
+                        category="bot_404",
+                        raw_line=raw_line,
+                        source_log=source_log,
+                        country=self.geoip.get_country(ip),
+                    )
+                    return event, False, ""
+
                 rule.hits += 1
                 self.total_attacks_detected += 1
                 event = AttackEvent(
@@ -295,6 +338,21 @@ class AttackDetector:
                     country=self.geoip.get_country(ip),
                 )
                 return event, False, ""
+
+        # Non-rule crawler 404 on non-static, non-ignored URLs -> candidate for 410 Gone
+        if status_code == 404 and is_crawler and not is_static_asset and not is_ignored_path:
+            event = AttackEvent(
+                ip=ip,
+                method=method,
+                url=url,
+                status_code=status_code,
+                matched_rule="Bot 404 (Nonexistent URL)",
+                category="bot_404",
+                raw_line=raw_line,
+                source_log=source_log,
+                country=self.geoip.get_country(ip),
+            )
+            return event, False, ""
 
         # 4. Proactive Forensic & Early Recon Events (for non-404/403 requests)
         if recon_res and recon_res.is_suspicious:

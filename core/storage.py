@@ -7,7 +7,7 @@ import time
 from datetime import datetime
 from typing import Dict, List, Optional
 
-from core.models import AttackEvent, BanRecord
+from core.models import AttackEvent, BanRecord, GoneRule
 
 logger = logging.getLogger("UtilSec.Storage")
 
@@ -209,6 +209,21 @@ class StorageManager:
                     path TEXT NOT NULL,
                     enabled INTEGER DEFAULT 1,
                     created_at REAL DEFAULT (strftime('%s', 'now'))
+                )
+            """)
+
+            # Automatic 410 Gone rules persistence
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS gone_rules (
+                    rule_type TEXT NOT NULL,
+                    pattern TEXT NOT NULL,
+                    reason TEXT,
+                    hits INTEGER DEFAULT 1,
+                    status TEXT DEFAULT 'SIMULATED',
+                    created_at REAL,
+                    last_hit_at REAL,
+                    source_log TEXT,
+                    PRIMARY KEY (rule_type, pattern)
                 )
             """)
 
@@ -455,5 +470,69 @@ class StorageManager:
         with self._lock:
             conn = self._get_conn()
             cursor = conn.execute("UPDATE log_config SET enabled = 0 WHERE path = ?", (path,))
+            conn.commit()
+            return cursor.rowcount > 0
+
+    # ------------------------------------------------------------------
+    # 410 Gone Rules
+    # ------------------------------------------------------------------
+
+    def save_gone_rule(self, rule: GoneRule) -> None:
+        with self._lock:
+            conn = self._get_conn()
+            conn.execute(
+                """
+                INSERT INTO gone_rules (rule_type, pattern, reason, hits, status, created_at, last_hit_at, source_log)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(rule_type, pattern) DO UPDATE SET
+                    reason = excluded.reason,
+                    hits = excluded.hits,
+                    status = excluded.status,
+                    last_hit_at = excluded.last_hit_at,
+                    source_log = excluded.source_log
+                """,
+                (
+                    rule.rule_type,
+                    rule.pattern,
+                    rule.reason,
+                    rule.hits,
+                    rule.status,
+                    rule.created_at,
+                    rule.last_hit_at,
+                    rule.source_log,
+                ),
+            )
+            conn.commit()
+
+    def load_gone_rules(self) -> List[GoneRule]:
+        rules: List[GoneRule] = []
+        with self._lock:
+            conn = self._get_conn()
+            cursor = conn.execute(
+                "SELECT rule_type, pattern, reason, hits, status, created_at, last_hit_at, source_log "
+                "FROM gone_rules ORDER BY last_hit_at DESC"
+            )
+            for row in cursor.fetchall():
+                rules.append(
+                    GoneRule(
+                        rule_type=row[0],
+                        pattern=row[1],
+                        reason=row[2] or "",
+                        hits=int(row[3] or 0),
+                        status=row[4] or "SIMULATED",
+                        created_at=float(row[5] or 0.0),
+                        last_hit_at=float(row[6] or 0.0),
+                        source_log=row[7] or "",
+                    )
+                )
+        return rules
+
+    def delete_gone_rule(self, rule_type: str, pattern: str) -> bool:
+        with self._lock:
+            conn = self._get_conn()
+            cursor = conn.execute(
+                "DELETE FROM gone_rules WHERE rule_type = ? AND pattern = ?",
+                (rule_type, pattern),
+            )
             conn.commit()
             return cursor.rowcount > 0
