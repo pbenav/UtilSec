@@ -135,6 +135,9 @@ class ConfigManager:
         self.auto_410_apache_conf = str(
             self.raw_config.get("auto_410_apache_conf", "/etc/apache2/conf-available/utilsec-410-gone.conf")
         )
+        self.auto_410_nginx_conf = str(
+            self.raw_config.get("auto_410_nginx_conf", "/etc/nginx/snippets/utilsec-410-gone.conf")
+        )
 
         # Parse whitelist
         self.whitelist_raw = self.raw_config.get("whitelist", [

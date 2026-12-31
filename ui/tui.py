@@ -2318,14 +2318,15 @@ class SentinelTUI:
 
                 auto_state = "ACTIVADO" if self.config.auto_410_enabled else "DESACTIVADO"
                 auto_color = self.C_SUCCESS if self.config.auto_410_enabled else self.C_WARN
-                mode_lbl = "SIMULADO (dry-run)" if self.gone_manager.dry_run else "EN VIVO (Apache)"
+                mode_lbl = "SIMULADO (dry-run)" if self.gone_manager.dry_run else "EN VIVO (Apache/Nginx)"
                 conf_path = getattr(self.config, "auto_410_apache_conf", "/etc/apache2/conf-available/utilsec-410-gone.conf")
+                nginx_conf = getattr(self.config, "auto_410_nginx_conf", "/etc/nginx/snippets/utilsec-410-gone.conf")
                 total_410 = getattr(self.detector, "total_410s", 0)
 
                 stdscr.addstr(3, 3, f"Auto-410: ", curses.color_pair(self.C_INFO))
                 stdscr.addstr(3, 13, f"{auto_state} (umbral: {self.config.auto_410_threshold} hits)", curses.color_pair(auto_color) | curses.A_BOLD)
-                stdscr.addstr(3, min(max_x - 28, 48), f"Modo: {mode_lbl}"[: max_x - 49], curses.color_pair(self.C_WARN if self.gone_manager.dry_run else self.C_SUCCESS))
-                stdscr.addstr(4, 3, f"Conf Apache: {conf_path}   |   Respuestas 410 servidas: {total_410:,}"[: max_x - 5], curses.color_pair(self.C_MUTED))
+                stdscr.addstr(3, min(max_x - 32, 48), f"Modo: {mode_lbl}"[: max_x - 49], curses.color_pair(self.C_WARN if self.gone_manager.dry_run else self.C_SUCCESS))
+                stdscr.addstr(4, 3, f"Apache: {conf_path} | Nginx: {nginx_conf} | 410 hits: {total_410:,}"[: max_x - 5], curses.color_pair(self.C_MUTED))
 
                 rules = self.gone_manager.get_rules_list()
                 hdr = f"  {'TIPO':<12} {'PATRÓN':<30} {'HITS':<6} {'ESTADO':<10} {'MOTIVO'}"
@@ -2347,7 +2348,7 @@ class SentinelTUI:
                         stdscr.addstr(y, 2, line[: max_x - 4], curses.color_pair(color) | attr)
 
                 stdscr.addstr(max_y - 3, 2, "─" * max(1, max_x - 4), curses.color_pair(self.C_MUTED))
-                help_line = " [N]ueva regla  [D]Borrar  [S]incronizar Apache  [T]oggle Auto-410  [↑/↓]Nav  [Q/Esc]Volver"
+                help_line = " [N]ueva regla  [D]Borrar  [S]incronizar Web  [T]oggle Auto-410  [↑/↓]Nav  [Q/Esc]Volver"
                 stdscr.addstr(max_y - 2, 2, help_line[: max_x - 4], curses.color_pair(self.C_INFO) | curses.A_BOLD)
                 stdscr.refresh()
 
@@ -2374,8 +2375,8 @@ class SentinelTUI:
                     self.gone_manager.remove_rule(target.rule_type, target.pattern)
                     self.set_status(f"Regla 410 eliminada: {target.rule_type}={target.pattern}")
                 elif k in (ord("s"), ord("S")):
-                    ok, msg = self.gone_manager.sync_apache_conf()
-                    self.set_status(f"Apache 410 Sync: {msg}" if ok else f"Error Apache 410: {msg}")
+                    ok, msg = self.gone_manager.sync_webserver_conf()
+                    self.set_status(f"Web 410 Sync: {msg}" if ok else f"Error Web 410: {msg}")
                 elif k in (ord("t"), ord("T")):
                     self.config.auto_410_enabled = not self.config.auto_410_enabled
                     self.config.raw_config["auto_410_enabled"] = self.config.auto_410_enabled

@@ -161,13 +161,13 @@ class GoneManager:
                 self.storage.save_gone_rule(rule)
 
         if not self.dry_run:
-            ok, msg = self.sync_apache_conf()
+            ok, msg = self.sync_webserver_conf()
             if not ok:
                 with self._lock:
                     rule.status = "ERROR"
                     if self.storage:
                         self.storage.save_gone_rule(rule)
-                logger.warning("410 rule %s saved but Apache sync failed: %s", key, msg)
+                logger.warning("410 rule %s saved but web server sync failed: %s", key, msg)
 
         return rule, True
 
@@ -204,7 +204,7 @@ class GoneManager:
             if self.storage:
                 self.storage.save_gone_rule(rule)
         if not self.dry_run:
-            self.sync_apache_conf()
+            self.sync_webserver_conf()
         return rule
 
     def remove_rule(self, rule_type: str, pattern: str) -> bool:
@@ -216,7 +216,7 @@ class GoneManager:
             if self.storage:
                 self.storage.delete_gone_rule(rule_type, pattern)
         if not self.dry_run:
-            self.sync_apache_conf()
+            self.sync_webserver_conf()
         return True
 
     def get_rules_list(self) -> List[GoneRule]:
@@ -252,6 +252,105 @@ class GoneManager:
 
         lines.append("</IfModule>")
         return "\n".join(lines) + "\n"
+
+    def generate_nginx_snippet(self) -> str:
+        """Render an Nginx snippet returning 410 Gone for matching rules."""
+        lines = [
+            "# UtilSec Auto-410 Gone Rules (managed by UtilSec Sentinel)",
+        ]
+        with self._lock:
+            rules = list(self.rules.values())
+
+        for rule in rules:
+            if rule.rule_type == "query_param":
+                param = re.sub(r"[^A-Za-z0-9_]", "", rule.pattern)
+                if not param:
+                    continue
+                lines.append(f"# {rule.reason}")
+                lines.append(f'if ($arg_{param} != "") {{')
+                lines.append("    return 410;")
+                lines.append("}")
+            elif rule.rule_type == "prefix":
+                prefix = re.escape(rule.pattern.rstrip("/"))
+                lines.append(f"# {rule.reason}")
+                lines.append(f"location ~* ^{prefix}(/|$) {{")
+                lines.append("    return 410;")
+                lines.append("}")
+            else:
+                lines.append(f"# {rule.reason}")
+                lines.append(f"location = {rule.pattern} {{")
+                lines.append("    return 410;")
+                lines.append("}")
+
+        return "\n".join(lines) + "\n"
+
+    def sync_nginx_conf(self) -> Tuple[bool, str]:
+        """Write Nginx 410 snippet, validate with nginx -t, and reload nginx."""
+        if self.dry_run:
+            self.last_sync_status = "Simulado (dry-run)"
+            return True, self.last_sync_status
+
+        conf_path = getattr(self.config, "auto_410_nginx_conf", "/etc/nginx/snippets/utilsec-410-gone.conf")
+        conf_dir = os.path.dirname(conf_path)
+        snippet = self.generate_nginx_snippet()
+        backup_path = f"{conf_path}.bak"
+        had_existing = os.path.exists(conf_path)
+
+        try:
+            if conf_dir and not os.path.exists(conf_dir):
+                os.makedirs(conf_dir, exist_ok=True)
+            if had_existing:
+                shutil.copy2(conf_path, backup_path)
+            with open(conf_path, "w", encoding="utf-8") as fh:
+                fh.write(snippet)
+
+            test_res = subprocess.run(["nginx", "-t"], capture_output=True, text=True, timeout=10)
+            if test_res.returncode != 0:
+                if had_existing and os.path.exists(backup_path):
+                    shutil.copy2(backup_path, conf_path)
+                err = test_res.stderr.strip() or test_res.stdout.strip()
+                self.last_sync_status = f"Error nginx -t: {err}"
+                return False, self.last_sync_status
+
+            subprocess.run(["systemctl", "reload", "nginx"], capture_output=True, text=True, timeout=10)
+            if os.path.exists(backup_path):
+                os.remove(backup_path)
+            self.last_sync_status = f"Nginx activo en {conf_path}"
+            return True, self.last_sync_status
+        except Exception as exc:
+            if had_existing and os.path.exists(backup_path):
+                try:
+                    shutil.copy2(backup_path, conf_path)
+                except OSError:
+                    pass
+            self.last_sync_status = f"Error Nginx: {exc}"
+            return False, self.last_sync_status
+
+    def sync_webserver_conf(self) -> Tuple[bool, str]:
+        """Sync 410 rules to whichever web servers (Apache / Nginx) are installed."""
+        if self.dry_run:
+            self.last_sync_status = "Simulado (dry-run)"
+            return True, self.last_sync_status
+
+        results: List[str] = []
+        all_ok = True
+
+        if os.path.isdir("/etc/apache2"):
+            ok, msg = self.sync_apache_conf()
+            all_ok = all_ok and ok
+            results.append(f"Apache: {msg}")
+
+        if os.path.isdir("/etc/nginx"):
+            ok, msg = self.sync_nginx_conf()
+            all_ok = all_ok and ok
+            results.append(f"Nginx: {msg}")
+
+        if not results:
+            ok, msg = self.sync_apache_conf()
+            return ok, msg
+
+        self.last_sync_status = " | ".join(results)
+        return all_ok, self.last_sync_status
 
     def sync_apache_conf(self) -> Tuple[bool, str]:
         """Write Apache 410 config, validate with apache2ctl configtest, and reload apache2."""

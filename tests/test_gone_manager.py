@@ -151,6 +151,12 @@ class TestGoneManager(unittest.TestCase):
         self.assertIn("RewriteCond %{REQUEST_URI} ^/old\\-spam\\.html$ [NC]", snippet)
         self.assertIn("RewriteRule ^ - [G,L]", snippet)
 
+        nginx_snippet = self.gone_mgr.generate_nginx_snippet()
+        self.assertIn('if ($arg_a != "") {', nginx_snippet)
+        self.assertIn("location ~* ^/shops/caimacam(/|$) {", nginx_snippet)
+        self.assertIn("location = /old-spam.html {", nginx_snippet)
+        self.assertIn("return 410;", nginx_snippet)
+
         raw = '66.249.68.160 - - [27/Dec/2026:10:05:00 +0100] "GET /?a=xyz12345 HTTP/1.1" 410 210 "-" "Googlebot/2.1"'
         ev, should_ban, _ = self.detector.analyze_request("66.249.68.160", "GET", "/?a=xyz12345", 410, raw)
         self.assertFalse(should_ban)
