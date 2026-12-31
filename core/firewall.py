@@ -107,7 +107,7 @@ class FirewallManager:
         self.audit_dir = audit_dir or os.environ.get("UTILSEC_AUDIT_DIR") or "."
         self._audit_lock = threading.Lock()
         self._audit_seen: Dict[str, set] = {}
-        self.geoip_lookup_instance = geoip_lookup # Store the instance
+        self.geoip_lookup_instance = geoip_lookup or GeoIPLookup()
 
         # Debounce for connection killing: an attacker flooding the log must not
         # trigger a fork/exec storm (ss + conntrack per line).
@@ -135,9 +135,9 @@ class FirewallManager:
         self._init_scripts()
         # Initialize backend abstraction
         if self.active_backend == "iptables":
-            self.backend = IptablesBackend(dry_run=self.dry_run, whitelist_nets=self.whitelist_networks, geoip_lookup=self.geoip_lookup_instance)
+            self.backend = IptablesBackend(dry_run=self.dry_run, whitelist_nets=self.whitelist_networks)
         else:
-            self.backend = DryRunBackend(dry_run=self.dry_run, whitelist_nets=self.whitelist_networks, geoip_lookup=self.geoip_lookup_instance)
+            self.backend = DryRunBackend(dry_run=self.dry_run, whitelist_nets=self.whitelist_networks)
 
         # Step 1: Load existing active bans from storage and normalize to /24 subnets
         if self.storage:
@@ -295,7 +295,7 @@ class FirewallManager:
                     matched_pattern="",
                     attack_count=0, banned_at=now, ban_duration=0,
                     backend=self.active_backend,
-                    country=geoip_lookup.get_country(ip.split('/')[0]),
+                    country=self.geoip_lookup_instance.get_country(ip.split('/')[0]),
                 )
                 adopted = True
 
